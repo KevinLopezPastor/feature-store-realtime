@@ -56,7 +56,7 @@
 - `/predict` replay contract (Kevin, decision A3): the API serves one Redis snapshot T (`SNAPSHOT_TS`, on a 15-minute stamp, not before the baseline stamp) and returns 422 unless T <= as_of < T + 15 min. Why: Redis keeps one row per key, so for as_of < T a busy zone holds a future row while a quiet zone does not (the error would depend on the zone), and from T + 15 offline can pick a newer row than Redis has. `expire_stale` raises `FutureFeatureError` on negative age; inside the window that means Redis and `SNAPSHOT_TS` disagree, so the handler returns 500 and logs it. Redis skips writes not newer than what it holds, so `make snapshot` flushes before materializing to T.
 - Week 1 inputs at serving (Kevin, decision B): `/predict` calls week 1's `features.fn` with a dummy `duration_min` (about 3 ms per request), so a change in week 1's derivation cannot skew serving; the pinned git dependency stops such a change from reaching a running model unannounced. Handler is `def` (decision C): blocking Redis and LightGBM calls run in the threadpool, not on the event loop.
 - Skew test design (Kevin, 2026-12-05): requests sampled as distinct (zone, second) pairs inside the one-snapshot window [T, T+15 min), not trips across the quarter; pinned rows for each freshness branch (busy, busy with null duration, boundary at 0 s and 1 s, stale, keyless) with expected values, so parity cannot pass vacuously; the online side calls the handler's own `online_features` and `model_input` (extracted from `predict()`), the offline side the training path (`assemble_training_set`); a 5-tree LightGBM fitted in the fixture, asserted to have gain on all 3 Feast columns, makes prediction equality meaningful without MLflow. Separate Redis db 1 so the test never touches the API's snapshot in db 0.
-- Twin collapse, narrowed (2026-12-05): 395 of the 1,000 skew-test rows share a second with another zone (same `hour_of_week`), and none lost `baseline_mean_speed`. Feast collapses rows only when the zone AND the timestamp repeat (the 2026-11-23 case), not across zones that share a baseline key.
+- Twin collapse, NOT tested by the skew test (corrected 2026-12-05): 395 of the 1,000 skew-test rows share a second with another zone, and none lost `baseline_mean_speed`. That says nothing about Feast: `fetch_features` already sends Feast unique `(PULocationID, event_timestamp)` keys for the zone view and one row per `hour_of_week` for the baseline view, then merges back ([build_training_set.py](../../jobs/build_training_set.py) lines 64-122). Feast never sees a twin on this path. The 2026-11-23 finding stays as measured; the shared-second rows only confirm the de-duplication + merge-back works.
 - Mutation check (2026-12-05): changing `age > ZONE_TTL` to `>=` in `expire_stale` makes the skew test fail on exactly 1 of 1,000 rows, the pinned boundary row (zone 101 at T: online 0, offline 238). The random sample alone would likely have missed it.
 - Request schema: zone ids 1 to 265; `vendor_id` and `ratecode_id` are `Literal` lists copied from the model's training categories (unknown values were silently treated as missing by LightGBM). Revisit them on every retrain.
 
@@ -73,22 +73,26 @@
 
 ## Sessions
 
-### 2026-12-05: Sat block (skew test, CI; archify diagram next)
+### 2026-12-05: Sat block done (skew test, CI, archify diagram)
 
 **Done**
 - [service/app.py](../../service/app.py): `predict()` split into `online_features(store, entity_df)` (batched `get_online_features` + `expire_stale` + `impute`) and `model_input(raw_trip_df, feast_df, feature_names)` with a row-count guard after week 1's `features.fn` (a dropped row would make the positional `concat` misalign silently). Behaviour unchanged: `parity_check.py` on the host API gives Friday's exact values (12.600736673813165, 19.044506972576002).
 - [tests/test_skew.py](../../tests/test_skew.py): synthetic and real-data cases (design and findings in "Feature design decisions"). Synthetic Parquet copies the real job's dtypes (`PULocationID` int32, `hour_of_week` int64).
 - [.github/workflows/ci.yml](../../.github/workflows/ci.yml): Redis 7 service, `uv sync --locked`, ruff check + format check, `pytest -rs`. First run green (box 3 ticked).
+- [docs/architecture.html](../architecture.html) and [docs/architecture.png](../architecture.png): archify 3.3.4 diagram, 17 components, 30 source ranges pinned to `901e90f` and verified by `finalize` (validate, deliver, check, browser-check all pass). Layout: data prep on top, training path left, serving path right, "Shared by both paths" band (Feast definitions, `impute.py`, week 1 package) with arrows into both. Editable source: `.archify/architecture-feature-store-20261205-134025/candidate.json`. Kevin kept layout v2: 8 named crossings remain, all between dashed "uses" arrows; a far-right reroute of MLflow -> `/predict` was measured (net -1 crossing, 2 new ones, rejected by the showcase gate) and dropped.
 
 **Who wrote what**
 - Kevin: the 5 design decisions, the helper extraction and row guard, `tiny_model`, `sample_requests`, the pinned rows and their expectations, the test body and assertions, the mutation check run.
-- Claude: test scaffold (fixtures, synthetic layout, `to_raw_trips`, real-case skips), the dtype fix in the scaffold, the CI workflow, reviews, PROGRESS edits.
+- Claude: test scaffold (fixtures, synthetic layout, `to_raw_trips`, real-case skips), the dtype fix in the scaffold, the CI workflow, the archify candidate and its placement pass, reviews, PROGRESS edits (including correcting its own twin-collapse claim).
+- Kevin also: the archify install choice (global), the reroute proposal, keeping v2.
 
 **Lessons**
 - A parity check is only as good as its knowledge of which code answered: the 2-day-old `api` container held port 8000 with the pre-refactor handler; the bind error stopped a check that would have passed against old code.
 - A test never seen failing is a hypothesis: one-line mutation (`>` to `>=`) proved the pinned rows bite.
 - A row guard belongs after the step that can drop rows, next to the position-sensitive operation, not on its inputs.
 - Hand-built fixtures must copy the production schema, quirks included (the scaffold's int64 zone id hid the real int32).
+- Explaining the code for the diagram is a review: tracing `fetch_features` showed the twin-collapse note logged earlier the same day was unsupported (Feast never sees twins on that path).
+- Tooling on WSL: archify's atomic receipt writes fail on `/mnt/d` (drvfs); finalize runs on the Linux filesystem and the HTML is copied in. Browser checks need a Linux Chromium (Playwright's, in `~/.cache/ms-playwright`; set `ARCHIFY_CHROME`), not the Windows `.exe`.
 
 **Open**
 - The `api` image is stale (pre-refactor): `docker compose build api` before the next `make up` / `make loadtest`.
@@ -97,7 +101,7 @@
 - Earlier opens from 2026-12-03 still stand (logging, Redis-loaded-to-T startup check, `~/.aws` mount).
 
 **Next step**
-- Archify diagram (`docs/architecture.html`, PNG for the README), then Sunday's README.
+- Sunday: README with `docs/architecture.png` at the top and the latency table (box 4), demo GIF (`make demo`), publish, post. Before any new `make loadtest`: `docker compose build api` (stale image).
 
 <!-- /checkpoint adds a new entry here, newest first -->
 

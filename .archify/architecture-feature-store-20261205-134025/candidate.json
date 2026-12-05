@@ -1,0 +1,679 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "feature-store-realtime: one feature definition, two paths",
+    "output": "docs/architecture.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/KevinLopezPastor/feature-store-realtime.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "901e90f594c43a4029f7c6685924c9112f6f9849"
+    }
+  },
+  "components": [
+    {
+      "id": "raw",
+      "type": "external",
+      "label": "NYC TLC raw Parquet",
+      "sublabel": "yellow taxi, Jan to Mar 2024",
+      "sources": [
+        {
+          "path": "jobs/compute_aggregates.py",
+          "line": 16,
+          "end_line": 16,
+          "label": "RAW_DIR (week 1 data/raw)"
+        },
+        {
+          "path": "jobs/compute_aggregates.py",
+          "line": 33,
+          "end_line": 40,
+          "label": "load_raw"
+        }
+      ],
+      "pos": [
+        40,
+        40
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "aggregates",
+      "type": "backend",
+      "label": "compute_aggregates.py",
+      "sublabel": "rolling 1 h per zone, 15-min stamps",
+      "explanation": "Batch job. Trip count by pickup time, mean duration by dropoff time, each row stamped with its window end in UTC. Baseline mean speed per hour of week from January 2024.",
+      "sources": [
+        {
+          "path": "jobs/compute_aggregates.py",
+          "line": 75,
+          "end_line": 75,
+          "label": "rolling_zone_features"
+        },
+        {
+          "path": "jobs/compute_aggregates.py",
+          "line": 143,
+          "end_line": 143,
+          "label": "hour_of_week_baseline"
+        },
+        {
+          "path": "jobs/compute_aggregates.py",
+          "line": 186,
+          "end_line": 197,
+          "label": "main: writes Parquet"
+        }
+      ],
+      "pos": [
+        330,
+        40
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "offline",
+      "type": "database",
+      "label": "Offline store (file)",
+      "sublabel": "zone_stats + baseline Parquet",
+      "sources": [
+        {
+          "path": "feature_repo/feature_store.yaml",
+          "line": 5,
+          "end_line": 6,
+          "label": "offline_store: file"
+        },
+        {
+          "path": "feature_repo/features.py",
+          "line": 18,
+          "end_line": 28,
+          "label": "FileSource paths"
+        }
+      ],
+      "pos": [
+        330,
+        190
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "defs",
+      "type": "security",
+      "label": "Feast definitions",
+      "sublabel": "entities + views, zone TTL 15 min",
+      "tag": "shared",
+      "explanation": "One definition of entities, feature views, dtypes (Float64) and TTL. The training path and the serving path both request features through these views.",
+      "sources": [
+        {
+          "path": "feature_repo/entities.py",
+          "line": 7,
+          "end_line": 21,
+          "label": "pickup_zone, hour_of_week"
+        },
+        {
+          "path": "feature_repo/features.py",
+          "line": 33,
+          "end_line": 52,
+          "label": "feature views"
+        }
+      ],
+      "pos": [
+        330,
+        660
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "registry",
+      "type": "database",
+      "label": "Feast registry",
+      "sublabel": "data/registry.db (file)",
+      "sources": [
+        {
+          "path": "feature_repo/feature_store.yaml",
+          "line": 1,
+          "end_line": 4,
+          "label": "file registry"
+        },
+        {
+          "path": "Makefile",
+          "line": 28,
+          "end_line": 28,
+          "label": "feast apply"
+        }
+      ],
+      "pos": [
+        40,
+        660
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "materialize",
+      "type": "backend",
+      "label": "materialize.py",
+      "sublabel": "make snapshot: flush, load to T",
+      "sources": [
+        {
+          "path": "jobs/materialize.py",
+          "line": 17,
+          "end_line": 24,
+          "label": "store.materialize"
+        },
+        {
+          "path": "Makefile",
+          "line": 34,
+          "end_line": 37,
+          "label": "snapshot target"
+        }
+      ],
+      "pos": [
+        630,
+        190
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "redis",
+      "type": "database",
+      "label": "Redis online store",
+      "sublabel": "latest row per key, as of T",
+      "sources": [
+        {
+          "path": "feature_repo/feature_store.yaml",
+          "line": 7,
+          "end_line": 11,
+          "label": "online_store: redis"
+        }
+      ],
+      "pos": [
+        630,
+        340
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "build",
+      "type": "backend",
+      "label": "build_training_set.py",
+      "sublabel": "point-in-time join, chunked, merge-back",
+      "sources": [
+        {
+          "path": "jobs/build_training_set.py",
+          "line": 58,
+          "end_line": 122,
+          "label": "fetch_features"
+        },
+        {
+          "path": "jobs/build_training_set.py",
+          "line": 125,
+          "end_line": 147,
+          "label": "assemble_training_set"
+        }
+      ],
+      "pos": [
+        40,
+        340
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "retrain",
+      "type": "backend",
+      "label": "retrain.py",
+      "sublabel": "Feast vs control vs @champion",
+      "sources": [
+        {
+          "path": "jobs/retrain.py",
+          "line": 174,
+          "end_line": 195,
+          "label": "train + evaluate"
+        },
+        {
+          "path": "jobs/retrain.py",
+          "line": 217,
+          "end_line": 234,
+          "label": "log, register, gate"
+        }
+      ],
+      "pos": [
+        40,
+        490
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "week1",
+      "type": "external",
+      "label": "Week 1 package (git dep)",
+      "sublabel": "features.fn, train, evaluate, register",
+      "tag": "pinned 6b64ea2",
+      "sources": [
+        {
+          "path": "pyproject.toml",
+          "line": 44,
+          "end_line": 46,
+          "label": "pinned git dependency"
+        },
+        {
+          "path": "jobs/retrain.py",
+          "line": 21,
+          "end_line": 25,
+          "label": "imports train/evaluate/register"
+        },
+        {
+          "path": "service/app.py",
+          "line": 22,
+          "end_line": 22,
+          "label": "imports features.fn"
+        }
+      ],
+      "pos": [
+        930,
+        660
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "mlflow",
+      "type": "database",
+      "label": "MLflow registry",
+      "sublabel": "nyc-taxi-duration-lgbm-feast",
+      "tag": "@serving",
+      "sources": [
+        {
+          "path": "jobs/retrain.py",
+          "line": 221,
+          "end_line": 234,
+          "label": "log_model + register"
+        },
+        {
+          "path": "service/app.py",
+          "line": 86,
+          "end_line": 96,
+          "label": "load_state: alias to version"
+        }
+      ],
+      "pos": [
+        630,
+        490
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "client",
+      "type": "external",
+      "label": "Client / k6",
+      "sublabel": "POST /predict, replay as_of",
+      "pos": [
+        1000,
+        40
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "api",
+      "type": "frontend",
+      "label": "FastAPI /predict",
+      "sublabel": "422 outside [T, T+15 min)",
+      "sources": [
+        {
+          "path": "service/app.py",
+          "line": 108,
+          "end_line": 126,
+          "label": "predict + replay window"
+        }
+      ],
+      "pos": [
+        1000,
+        190
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "online",
+      "type": "backend",
+      "label": "online_features",
+      "sublabel": "get_online_features, batched",
+      "sources": [
+        {
+          "path": "service/app.py",
+          "line": 175,
+          "end_line": 208,
+          "label": "online_features"
+        }
+      ],
+      "pos": [
+        1000,
+        340
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "impute",
+      "type": "security",
+      "label": "impute.py",
+      "sublabel": "expire_stale + impute contract",
+      "tag": "shared",
+      "explanation": "One helper for both paths: count to 0, duration stays null, baseline must exist. expire_stale applies the 15-minute TTL online, because Redis ignores it.",
+      "sources": [
+        {
+          "path": "src/feature_store_realtime/impute.py",
+          "line": 19,
+          "end_line": 38,
+          "label": "expire_stale"
+        },
+        {
+          "path": "src/feature_store_realtime/impute.py",
+          "line": 41,
+          "end_line": 53,
+          "label": "impute"
+        }
+      ],
+      "pos": [
+        630,
+        660
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "modelinput",
+      "type": "backend",
+      "label": "model_input + predict",
+      "sublabel": "features.fn, model.feature_name_ order",
+      "sources": [
+        {
+          "path": "service/app.py",
+          "line": 211,
+          "end_line": 229,
+          "label": "model_input"
+        }
+      ],
+      "pos": [
+        1000,
+        490
+      ],
+      "size": [
+        220,
+        64
+      ]
+    },
+    {
+      "id": "skew",
+      "type": "security",
+      "label": "tests/test_skew.py",
+      "sublabel": "1,000 requests: offline == online",
+      "tag": "CI: Redis service",
+      "sources": [
+        {
+          "path": "tests/test_skew.py",
+          "line": 298,
+          "end_line": 349,
+          "label": "test_offline_equals_online"
+        },
+        {
+          "path": ".github/workflows/ci.yml",
+          "line": 16,
+          "end_line": 51,
+          "label": "CI job"
+        }
+      ],
+      "pos": [
+        630,
+        40
+      ],
+      "size": [
+        220,
+        64
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Training path (offline)",
+      "wraps": [
+        "build",
+        "retrain"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Serving path (online)",
+      "wraps": [
+        "api",
+        "online",
+        "modelinput"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Shared by both paths",
+      "wraps": [
+        "defs",
+        "impute",
+        "week1"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "raw-agg",
+      "from": "raw",
+      "to": "aggregates",
+      "label": "read"
+    },
+    {
+      "id": "agg-offline",
+      "from": "aggregates",
+      "to": "offline",
+      "label": "write Parquet"
+    },
+    {
+      "id": "defs-registry",
+      "from": "defs",
+      "to": "registry",
+      "label": "feast apply"
+    },
+    {
+      "id": "offline-mat",
+      "from": "offline",
+      "to": "materialize",
+      "label": "rows <= T"
+    },
+    {
+      "id": "mat-redis",
+      "from": "materialize",
+      "to": "redis",
+      "label": "write latest"
+    },
+    {
+      "id": "build-offline",
+      "from": "build",
+      "to": "offline",
+      "label": "get_historical_features",
+      "variant": "emphasis"
+    },
+    {
+      "id": "build-retrain",
+      "from": "build",
+      "to": "retrain",
+      "label": "training set"
+    },
+    {
+      "id": "retrain-week1",
+      "from": "retrain",
+      "to": "week1",
+      "label": "train, evaluate"
+    },
+    {
+      "id": "retrain-mlflow",
+      "from": "retrain",
+      "to": "mlflow",
+      "label": "log + register"
+    },
+    {
+      "id": "client-api",
+      "from": "client",
+      "to": "api",
+      "label": "POST /predict",
+      "variant": "emphasis"
+    },
+    {
+      "id": "mlflow-api",
+      "from": "mlflow",
+      "to": "api",
+      "label": "load at startup",
+      "variant": "dashed"
+    },
+    {
+      "id": "api-online",
+      "from": "api",
+      "to": "online",
+      "label": "entity rows"
+    },
+    {
+      "id": "online-redis",
+      "from": "online",
+      "to": "redis",
+      "label": "get_online_features",
+      "variant": "emphasis"
+    },
+    {
+      "id": "api-modelinput",
+      "from": "api",
+      "to": "modelinput",
+      "label": "features"
+    },
+    {
+      "id": "defs-build",
+      "from": "defs",
+      "to": "build",
+      "label": "same views",
+      "variant": "security"
+    },
+    {
+      "id": "defs-online",
+      "from": "defs",
+      "to": "online",
+      "label": "same views",
+      "variant": "security"
+    },
+    {
+      "id": "impute-build",
+      "from": "impute",
+      "to": "build",
+      "label": "impute",
+      "variant": "security"
+    },
+    {
+      "id": "impute-online",
+      "from": "impute",
+      "to": "online",
+      "label": "expire_stale + impute",
+      "variant": "security"
+    },
+    {
+      "id": "week1-build",
+      "from": "week1",
+      "to": "build",
+      "label": "features.fn",
+      "variant": "security"
+    },
+    {
+      "id": "week1-modelinput",
+      "from": "week1",
+      "to": "modelinput",
+      "label": "features.fn",
+      "variant": "security"
+    },
+    {
+      "id": "skew-build",
+      "from": "skew",
+      "to": "build",
+      "label": "offline path",
+      "variant": "dashed"
+    },
+    {
+      "id": "skew-online",
+      "from": "skew",
+      "to": "online",
+      "label": "online path",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Shared by both paths",
+      "items": [
+        "Feast definitions: entities, views, Float64 dtypes, zone TTL 15 min",
+        "impute.py: count to 0, duration stays null; expire_stale applies the TTL online",
+        "Week 1 features.fn, pinned to 6b64ea2"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Why replay",
+      "items": [
+        "Redis keeps one row per key and ignores the TTL",
+        "The API serves one snapshot T and accepts as_of in [T, T+15 min) only",
+        "The serving alias is set by hand on the chosen version (v3)"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Proof",
+      "items": [
+        "test_skew.py: exact equality on all 10 model columns, dtypes and predictions",
+        "Pinned TTL-edge rows; CI runs it against a Redis service container",
+        "/predict p95 27.4 ms at 50 rps (k6, local)"
+      ]
+    }
+  ]
+}
