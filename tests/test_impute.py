@@ -3,7 +3,7 @@
 import pandas as pd
 import pytest
 
-from feature_store_realtime.impute import expire_stale, impute
+from feature_store_realtime.impute import FutureFeatureError, expire_stale, impute
 
 
 def test_impute_count_to_zero_duration_stays_null():
@@ -32,17 +32,21 @@ def test_impute_fails_loudly_on_null_baseline():
         impute(df)
 
 
-@pytest.mark.parametrize("age_minutes", [14, 15, 16])
+@pytest.mark.parametrize("age_minutes", [-1, 0, 14, 15, 16])
 def test_expire_stale_boundary(age_minutes):
     as_of = pd.Series([pd.Timestamp("2024-02-10 12:30", tz="UTC")])
     feature_ts = as_of - pd.Timedelta(minutes=age_minutes)
     df = pd.DataFrame({"trip_count": [7.0], "mean_duration": [11.0]})
-    out = expire_stale(df, feature_ts, as_of)
 
-    if age_minutes <= 15:
+    if age_minutes < 0:
+        with pytest.raises(FutureFeatureError, match="future"):
+            expire_stale(df, feature_ts, as_of)
+    elif age_minutes <= 15:
+        out = expire_stale(df, feature_ts, as_of)
         assert out["trip_count"].iloc[0] == 7.0
         assert out["mean_duration"].iloc[0] == 11.0
     else:
+        out = expire_stale(df, feature_ts, as_of)
         assert pd.isna(out["trip_count"].iloc[0])
         assert pd.isna(out["mean_duration"].iloc[0])
 

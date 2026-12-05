@@ -6,6 +6,7 @@ offline_store:
   type: file
 online_store:
   type: redis
-  # Friday: the API container reaches Redis as redis:6379, so this becomes an environment variable then.
-  connection_string: localhost:6379
+  # localhost:6379 on the host (the Makefile exports it), redis:6379 in the API container.
+  # Feast expands ${VAR} when it reads this file; an unset variable stays literal and the connection fails.
+  connection_string: ${REDIS_CONNECTION_STRING}
 entity_key_serialization_version: 3

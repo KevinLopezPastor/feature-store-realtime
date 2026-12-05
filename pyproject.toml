@@ -42,4 +42,5 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [tool.uv.sources]
-mlops-reproducible-pipeline = { path = "/mnt/d/MLOp_projects/mlops-reproducible-pipeline" }
+# Pinned to a commit, not a branch: a week 1 change reaches serving only when this hash is bumped.
+mlops-reproducible-pipeline = { git = "https://github.com/KevinLopezPastor/mlops-pipeline.git", rev = "6b64ea20edc4386bc91aa99f458ed86d599ca9e6" }

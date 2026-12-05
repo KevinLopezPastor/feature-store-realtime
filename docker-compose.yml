@@ -7,9 +7,18 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       retries: 5
-  # api:            # uncomment on Friday, when service/app.py exists
-  #   build: .
-  #   env_file: .env
-  #   ports: ["8000:8000"]
-  #   depends_on:
-  #     redis: { condition: service_healthy }
+  api:
+    build: .
+    ports: ["8000:8000"]
+    environment:
+      # Week 1's MLflow runs in another compose project; it allows this Host header (--allowed-hosts).
+      MLFLOW_TRACKING_URI: http://host.docker.internal:5000
+      REDIS_CONNECTION_STRING: redis:6379
+      # Empty outside make (so `docker compose logs/ps` still work); the API then refuses to start.
+      SNAPSHOT_TS: ${SNAPSHOT_TS:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      # The Feast registry written by `make features`; the API only reads it.
+      - ./data:/app/data:ro
+    depends_on:
+      redis: { condition: service_healthy }

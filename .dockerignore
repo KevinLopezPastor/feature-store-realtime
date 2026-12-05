@@ -1,0 +1,13 @@
+.venv/
+.git/
+.claude/
+.env
+data/
+docs/
+notebooks/
+tests/
+loadtest/
+scripts/
+**/__pycache__/
+.ruff_cache/
+.pytest_cache/

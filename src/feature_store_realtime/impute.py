@@ -12,6 +12,10 @@ ZONE_TTL = pd.Timedelta(minutes=15)
 ZONE_FEATURE_COLS = ["trip_count", "mean_duration"]
 
 
+class FutureFeatureError(ValueError):
+    """Raised when an online feature timestamp is in the future relative to as_of."""
+
+
 def expire_stale(
     features: pd.DataFrame, feature_ts: pd.Series, as_of: pd.Series
 ) -> pd.DataFrame:
@@ -22,8 +26,13 @@ def expire_stale(
     if as_of.isna().any():
         raise ValueError("as_of contains NaT; cannot evaluate feature freshness.")
 
-    out = features.copy()
     age = as_of - feature_ts
+    if (age < pd.Timedelta(0)).any():
+        raise FutureFeatureError(
+            "feature_ts is in the future relative to as_of; refusing replay against future state."
+        )
+
+    out = features.copy()
     stale_mask = feature_ts.isna() | (age > ZONE_TTL)
     out.loc[stale_mask, ZONE_FEATURE_COLS] = float("nan")
     return out
@@ -40,4 +49,5 @@ def impute(features: pd.DataFrame) -> pd.DataFrame:
     out["trip_count"] = pd.to_numeric(out["trip_count"]).fillna(0).astype("int64")
     out["mean_duration"] = out["mean_duration"].astype("float64")
     out["baseline_mean_speed"] = out["baseline_mean_speed"].astype("float64")
+
     return out

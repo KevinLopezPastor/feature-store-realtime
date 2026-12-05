@@ -3,7 +3,7 @@
 ## Done when
 
 - [x] Training uses `get_historical_features` with no future leakage (test asserts timestamps). Proof: `uv run pytest tests/test_training_set.py -q -k oracle` (1 passed 2026-11-26; full suite 10 passed). The test compares Feast's output with an independent Parquet lookup (latest stamp <= request, age <= TTL), including exact-stamp, exact-TTL, expired and twin requests.
-- [ ] `/predict` p95 under 50 ms locally at 50 requests per second
+- [x] `/predict` p95 under 50 ms locally at 50 requests per second. Proof: `make up`, then `make loadtest` (k6 2.4.0 inside the compose network, 60 s at 50 rps): p95 27.4 ms, p50 13.3 ms, 0 of 2,999 failed (2026-12-03; API container with 2 uvicorn workers, laptop plugged in, 3.8 GB available, week 1's stack stopped after the API loaded the model). Conditions and the other runs in the 2026-12-03 session.
 - [ ] Skew test passes in CI
 - [ ] README shows the archify PNG and the latency table
 
@@ -52,19 +52,73 @@
   | 100 k train, 50 k test (registry v3) | 6.2048 | 6.2275 | 5.3470 | -0.023 (0.018) | +0.067 (0.027) |
 
   Reading: Feast's effect on MAE at this scale is about zero (within roughly +/-0.04), not a gain. The gap closes as training rows grow (consistent with a learning-curve effect: 3 extra noisy columns overfit when rows are scarce; 3 points, one seed, not proven). The level-shift hypothesis (absolute `trip_count` higher in March) is not supported: Feast does not help in February and hurt in March. The SEs assume independent rows; trips in one zone-window share feature values, so they are optimistic. The champion still wins by about 0.86 because it trained on about 6 M rows; a fair comparison needs the full-data run (about 5 to 7 h of retrieval), parked as a stretch idea. The re-scored champion differs from its recorded 5.4802 by 0.12 on 35 k rows (sampling noise), 0.13 on 50 k.
-- Dtypes to settle before Saturday: the job writes float64/int64, the feature views declare Float32/Int32. Float32 online vs float64 offline differs at about the 7th digit, so the skew test needs a tolerance or the views move to Float64.
+- Dtypes: SETTLED 2026-12-02 (Kevin): `mean_duration` and `baseline_mean_speed` views moved to Float64. With Float32, `materialize` rounded the online values (relative difference up to 3.6e-8, within half a float32 step), while offline read the job's float64 Parquet. After `feast apply` + `make snapshot`, `scripts/parity_check.py` prints identical digits on both paths, so the skew test can assert exact equality (offline NaN == online None). No retrain: v3 trained on the float64 offline values. Reason it matters: a LightGBM split threshold inside the rounding gap would route a row to another leaf. `trip_count` stays Int32 (exact either way).
+- `/predict` replay contract (Kevin, decision A3): the API serves one Redis snapshot T (`SNAPSHOT_TS`, on a 15-minute stamp, not before the baseline stamp) and returns 422 unless T <= as_of < T + 15 min. Why: Redis keeps one row per key, so for as_of < T a busy zone holds a future row while a quiet zone does not (the error would depend on the zone), and from T + 15 offline can pick a newer row than Redis has. `expire_stale` raises `FutureFeatureError` on negative age; inside the window that means Redis and `SNAPSHOT_TS` disagree, so the handler returns 500 and logs it. Redis skips writes not newer than what it holds, so `make snapshot` flushes before materializing to T.
+- Week 1 inputs at serving (Kevin, decision B): `/predict` calls week 1's `features.fn` with a dummy `duration_min` (about 3 ms per request), so a change in week 1's derivation cannot skew serving; the pinned git dependency stops such a change from reaching a running model unannounced. Handler is `def` (decision C): blocking Redis and LightGBM calls run in the threadpool, not on the event loop.
+- Request schema: zone ids 1 to 265; `vendor_id` and `ratecode_id` are `Literal` lists copied from the model's training categories (unknown values were silently treated as missing by LightGBM). Revisit them on every retrain.
 
 ## Stretch ideas (parked)
 
 - Full-data run of `jobs/retrain.py` (Feb train, March test, about 6.6 M rows, 5 to 7 h of Feast retrieval) to make the champion comparison fair. Skipped 2026-11-26: the plan only asks for the comparison, not for beating the champion.
 - Per-feature ablation (each Feast column alone) and feature importance, to see which of the 3 columns adds noise.
 - Several seeds per sample size, to turn the 3-point learning curve into a real one.
+- `/predict` latency tail (host, 1 uvicorn worker, 50 rps, 60 s): cold run p95 14.6 ms, p99 170 ms, max 319 ms; warm rerun p95 14.5 ms, p99 89 ms, max 272 ms. Warm-up explains part of p99, not all. Suspects: Feast registry refresh blocking requests (`cache_ttl_seconds` unset), GC pauses from per-request DataFrames. p95 meets the target, so not chased (2026-12-02). Also present in the container (p99 218 to 229 ms), so it is the app, not Docker.
+- Cheaper `/predict` handler: about 18 ms of CPU per request, mostly pandas on one row (`features.fn` 3.2 ms, `expire_stale` + `impute` 2.4 ms, `localize` 0.8 ms, Redis 0.5 ms; DataFrame building, `pd.concat` and LightGBM `predict` on a DataFrame not timed, about 11 ms). Fewer DataFrames or a NumPy predict would cut it, but trades against decision B. 2 workers solved the target instead (2026-12-03).
+- Model in the image (`mlflow models download` before `docker build`): no MLflow at runtime, one image = one model version, no per-worker download. Skipped 2026-12-02 for `--allowed-hosts` (option 1).
 
-- Mount `~/.aws` read-only with `AWS_PROFILE` in week 1's MLflow service so boto3 refreshes SSO credentials itself (skipped on 2026-11-01).
+- Mount `~/.aws` read-only with `AWS_PROFILE` in week 1's MLflow service so boto3 refreshes SSO credentials itself (skipped on 2026-11-01). Hit again on 2026-12-03: after 23 h, MLflow's artifact proxy returned 500 and the API container exited at startup (`Exited (3)`); third time this week. Decide whether to do it now.
 
 ## Sessions
 
 <!-- /checkpoint adds a new entry here, newest first -->
+
+### 2026-12-03: Fri block (FastAPI `/predict`, parity check, k6), worked 2026-11-28 to 2026-12-03
+
+**Done**
+- [service/app.py](../../service/app.py): lifespan resolves `nyc-taxi-duration-lgbm-feast@serving` to a version once (v3), loads it and the `FeatureStore`; replay window [T, T+15 min) (422 outside); one `get_online_features` call for both entities; `expire_stale` -> `impute` -> week 1 `features.fn` -> predict in `model.feature_name_` order. Response returns the 3 Feast values for comparison. Checked: 13:59:59 -> 422, 14:00 / 14:14:59 -> 200, 14:15 -> 422; expired zone 22 and keyless zone 103 -> count 0, duration null.
+- `FutureFeatureError` in [impute.py](../../src/feature_store_realtime/impute.py), with -1 and 0 minute cases in [test_impute.py](../../tests/test_impute.py). Suite: 12 passed, lint clean.
+- Feature views to Float64; [scripts/parity_check.py](../../scripts/parity_check.py) (busy, expired and keyless zone, offline path vs live API): identical features and predictions (12.600736673813165, 19.044506972576002 twice).
+- Week 1 as a git dependency pinned to `6b64ea2` ([pyproject.toml](../../pyproject.toml)). Week 1 commit `6b64ea2` (pushed to its `main`): `schemas/` in the package; pandas range widened to `>=2.2` so week 2 (Feast 0.67 needs pandas<3) can install it, while week 1's own lock stays on 3.0.6 (the version that trained `@champion` v2). Earlier uncommitted state had silently downgraded week 1 to 2.3.3.
+- Docker: [Dockerfile](../../Dockerfile) (uv, 2 workers), [.dockerignore](../../.dockerignore), `api` service in [docker-compose.yml](../../docker-compose.yml) (MLflow at `host.docker.internal:5000`, Redis `redis:6379`, `data/` read-only). `feature_store.yaml` reads `${REDIS_CONNECTION_STRING}`. Week 1 compose: `--allowed-hosts` (MLflow 3 answered 403 "Invalid Host header" to `host.docker.internal`).
+- Makefile: `snapshot` (flush + materialize to T), `serve`, `up` (Redis + API), `loadtest` ([loadtest/predict.js](../../loadtest/predict.js), k6 inside the compose network; `BASE_URL=...` for the host).
+
+**Latency (50 rps, 60 s, random zones in the replay window)**
+
+| Run | Workers | Power | p50 | p95 | p99 | Errors |
+| --- | --- | --- | --- | --- | --- | --- |
+| Host `make serve`, warm | 1 | not recorded | 11.3 ms | 14.5 ms | 89 ms | 0% |
+| Container, through Docker Desktop's forwarded port | 1 | not recorded | 13.7 ms | 105.3 ms | 323 ms | 0% |
+| Container, k6 inside the compose network | 1 | not recorded | 13.4 ms | 19.0 ms | 218 ms | 0% |
+| Container, k6 inside the compose network | 1 | battery | 1.4 s | 3.1 s | 3.6 s | 0% |
+| **Container, k6 inside the compose network** | **2** | **plugged** | **13.3 ms** | **27.4 ms** | 229 ms | **0%** |
+
+README note: port forwarding (WSL -> Docker Desktop) adds an erratic tail and is not measured by `make loadtest`; one worker is CPU-bound at about 18 ms per request (API at about 90% of one core at 50 rps), so capacity is roughly 55 to 75 rps per worker depending on CPU speed.
+
+**Who wrote what**
+- Kevin: the `/predict` handler, `FutureFeatureError` and its tests, the `Literal` schema, the Float64 views, the replay contract (A3), reuse of `features.fn` (B), `def` handler (C), FutureFeatureError -> 500, the pandas-range option (ii), the 2-worker option, the week 1 commit and its amend.
+- Claude: service scaffold (lifespan, schemas, `parse_snapshot_ts`), Makefile targets, `.env.example`, k6 script, Dockerfile, `.dockerignore`, compose `api` service, `feature_store.yaml` env var, week 1 `pyproject.toml` range and `--allowed-hosts`, the git dependency, `parity_check.py`, probes (handler edge cases, Redis write rule, CPU breakdown), PROGRESS edits.
+
+**Lessons**
+- The online store has no "as of": replay needs Redis loaded to T and a request window around T. The negative-age raise catches only half of it; the window bound catches the rest.
+- A load test measures the whole machine: Docker Desktop's port forwarding and battery mode each moved p95 more than the code did (freeing 2.4 GB of memory did not help, so memory was ruled out). Record the conditions with the number.
+- The threadpool gives concurrency, not parallelism: a CPU-bound Python handler scales with processes. At 65% load a slowdown of a third pushed the queue over the edge (p50 13 ms -> 1.4 s).
+- Loading the model in the lifespan removes the registry from the request path: the API kept serving with week 1's stack stopped.
+- A dependency range is not a lock: loosening the range alone did not undo the earlier pandas downgrade (uv keeps a locked version that still fits).
+- Expired SSO token, third time (week 1 carry-over): 500s from the artifact proxy, here as a container that exits at startup.
+
+**Open**
+- Commit week 2 (all files above, `uv.lock`, PROGRESS) and week 1's `docker-compose.yml` (`--allowed-hosts`; a stack change, so the pinned hash stays).
+- Importing week 1 (Prefect) seems to replace the logging setup: uvicorn's INFO and access lines disappear, on the host and in the container. Not verified in code.
+- No startup check that Redis was loaded to T: loaded too early, every zone expires and `/predict` returns 200 with count 0. Loaded past T gives a 500 (caught).
+- `hour_of_week` int32 vs int64 merge warning in `get_historical_features`.
+- Commands outside `make` need `export REDIS_CONNECTION_STRING=localhost:6379` (Feast leaves an unset `${VAR}` literal).
+- NumPy `timedelta` deprecation warnings come from pandas 2.3.3 + NumPy 2.5 (gone in week 1 on pandas 3).
+- `parse_snapshot_ts('')` reports "must carry a timezone"; a clearer message for an empty value.
+- From Thursday: `localize()` NaT handling; unit tests for the aggregates job, `paired_error_stats` and `score_champion`. Week 1: the next `dvc repro` re-runs training once.
+- `~/.aws` mount: decide (see Stretch ideas).
+
+**Next step**
+- Saturday: skew test `tests/test_skew.py`. Start from `scripts/parity_check.py`: 1,000 sampled rows, offline (`get_historical_features` + merge-back + `impute`) vs online (`get_online_features` + `expire_stale` + `impute`), exact equality now that the views are Float64, NaN == None. First decide the design: Redis holds one snapshot, so the 1,000 rows must all have as_of in [T, T+15) (sample zones and seconds, not trips across the quarter) or the test loads several snapshots. Then CI: GitHub Actions has no `data/` and no Redis, so it needs a Redis service container and hand-built Parquet, like `tests/test_training_set.py`. Then the archify diagram.
 
 ### 2026-11-26: Thu block (retrain on `get_historical_features`, MAE comparison)
 

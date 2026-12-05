@@ -6,7 +6,7 @@ from pathlib import Path
 
 from entities import hour_of_week, pickup_zone
 from feast import FeatureView, Field, FileSource
-from feast.types import Float32, Int32
+from feast.types import Float64, Int64
 
 from feature_store_realtime.impute import ZONE_TTL
 
@@ -36,8 +36,8 @@ zone_stats_view = FeatureView(
     ttl=ZONE_TTL,
     source=zone_stats_source,
     schema=[
-        Field(name="trip_count", dtype=Int32),
-        Field(name="mean_duration", dtype=Float32),
+        Field(name="trip_count", dtype=Int64),
+        Field(name="mean_duration", dtype=Float64),
     ],
 )
 
@@ -47,6 +47,6 @@ hour_of_week_baseline_view = FeatureView(
     ttl=timedelta(0),
     source=hour_of_week_baseline_source,
     schema=[
-        Field(name="baseline_mean_speed", dtype=Float32),
+        Field(name="baseline_mean_speed", dtype=Float64),
     ],
 )

@@ -1139,7 +1139,7 @@ requires-dist = [
     { name = "ipykernel", specifier = ">=7.4.0" },
     { name = "lightgbm", specifier = ">=4.7.0" },
     { name = "mlflow", specifier = ">=3.17.2" },
-    { name = "mlops-reproducible-pipeline", directory = "/mnt/d/MLOp_projects/mlops-reproducible-pipeline" },
+    { name = "mlops-reproducible-pipeline", git = "https://github.com/KevinLopezPastor/mlops-pipeline.git?rev=6b64ea20edc4386bc91aa99f458ed86d599ca9e6" },
     { name = "pandas", specifier = ">=2.2.0,<3.0.0" },
     { name = "pyarrow", specifier = ">=25.0.1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
@@ -2180,7 +2180,7 @@ wheels = [
 [[package]]
 name = "mlops-reproducible-pipeline"
 version = "0.1.0"
-source = { directory = "/mnt/d/MLOp_projects/mlops-reproducible-pipeline" }
+source = { git = "https://github.com/KevinLopezPastor/mlops-pipeline.git?rev=6b64ea20edc4386bc91aa99f458ed86d599ca9e6#6b64ea20edc4386bc91aa99f458ed86d599ca9e6" }
 dependencies = [
     { name = "dvc", extra = ["s3"] },
     { name = "lightgbm" },
@@ -2191,25 +2191,6 @@ dependencies = [
     { name = "pyyaml" },
     { name = "requests" },
     { name = "scikit-learn" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "dvc", extras = ["s3"], specifier = ">=3.67.1" },
-    { name = "lightgbm", specifier = ">=4.7.0" },
-    { name = "mlflow", specifier = "==3.17.2" },
-    { name = "pandas", specifier = ">=2.2.0,<3.0.0" },
-    { name = "pandera", specifier = ">=0.34.1" },
-    { name = "prefect", specifier = ">=3.9.0" },
-    { name = "pyyaml", specifier = ">=6.0.3" },
-    { name = "requests", specifier = ">=2.34.2" },
-    { name = "scikit-learn", specifier = ">=1.9.1" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "pytest", specifier = ">=9.1.1" },
-    { name = "ruff", specifier = ">=0.17.1" },
 ]
 
 [[package]]
