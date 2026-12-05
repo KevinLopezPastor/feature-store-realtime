@@ -4,7 +4,7 @@
 
 - [x] Training uses `get_historical_features` with no future leakage (test asserts timestamps). Proof: `uv run pytest tests/test_training_set.py -q -k oracle` (1 passed 2026-11-26; full suite 10 passed). The test compares Feast's output with an independent Parquet lookup (latest stamp <= request, age <= TTL), including exact-stamp, exact-TTL, expired and twin requests.
 - [x] `/predict` p95 under 50 ms locally at 50 requests per second. Proof: `make up`, then `make loadtest` (k6 2.4.0 inside the compose network, 60 s at 50 rps): p95 27.4 ms, p50 13.3 ms, 0 of 2,999 failed (2026-12-03; API container with 2 uvicorn workers, laptop plugged in, 3.8 GB available, week 1's stack stopped after the API loaded the model). Conditions and the other runs in the 2026-12-03 session.
-- [ ] Skew test passes in CI
+- [x] Skew test passes in CI. Proof: [run 47525020071](https://github.com/KevinLopezPastor/feature-store-realtime/actions/runs/47525020071) on `ae453da` (2026-12-05): `13 passed, 1 skipped`; the skip is the real-data case (`data/features not present (CI)`). `tests/test_skew.py`: 1,000 (zone, as_of) requests in [T, T+15 min), offline training path vs `/predict` path on synthetic Parquet + a Redis service container, exact equality on all 10 model columns, dtypes and tiny-LightGBM predictions, plus pinned TTL-edge expectations. Locally `make test` also runs the real-data case against the 18:00Z snapshot (14 passed).
 - [ ] README shows the archify PNG and the latency table
 
 ## Baseline from week 1
@@ -55,6 +55,9 @@
 - Dtypes: SETTLED 2026-12-02 (Kevin): `mean_duration` and `baseline_mean_speed` views moved to Float64. With Float32, `materialize` rounded the online values (relative difference up to 3.6e-8, within half a float32 step), while offline read the job's float64 Parquet. After `feast apply` + `make snapshot`, `scripts/parity_check.py` prints identical digits on both paths, so the skew test can assert exact equality (offline NaN == online None). No retrain: v3 trained on the float64 offline values. Reason it matters: a LightGBM split threshold inside the rounding gap would route a row to another leaf. `trip_count` stays Int32 (exact either way).
 - `/predict` replay contract (Kevin, decision A3): the API serves one Redis snapshot T (`SNAPSHOT_TS`, on a 15-minute stamp, not before the baseline stamp) and returns 422 unless T <= as_of < T + 15 min. Why: Redis keeps one row per key, so for as_of < T a busy zone holds a future row while a quiet zone does not (the error would depend on the zone), and from T + 15 offline can pick a newer row than Redis has. `expire_stale` raises `FutureFeatureError` on negative age; inside the window that means Redis and `SNAPSHOT_TS` disagree, so the handler returns 500 and logs it. Redis skips writes not newer than what it holds, so `make snapshot` flushes before materializing to T.
 - Week 1 inputs at serving (Kevin, decision B): `/predict` calls week 1's `features.fn` with a dummy `duration_min` (about 3 ms per request), so a change in week 1's derivation cannot skew serving; the pinned git dependency stops such a change from reaching a running model unannounced. Handler is `def` (decision C): blocking Redis and LightGBM calls run in the threadpool, not on the event loop.
+- Skew test design (Kevin, 2026-12-05): requests sampled as distinct (zone, second) pairs inside the one-snapshot window [T, T+15 min), not trips across the quarter; pinned rows for each freshness branch (busy, busy with null duration, boundary at 0 s and 1 s, stale, keyless) with expected values, so parity cannot pass vacuously; the online side calls the handler's own `online_features` and `model_input` (extracted from `predict()`), the offline side the training path (`assemble_training_set`); a 5-tree LightGBM fitted in the fixture, asserted to have gain on all 3 Feast columns, makes prediction equality meaningful without MLflow. Separate Redis db 1 so the test never touches the API's snapshot in db 0.
+- Twin collapse, narrowed (2026-12-05): 395 of the 1,000 skew-test rows share a second with another zone (same `hour_of_week`), and none lost `baseline_mean_speed`. Feast collapses rows only when the zone AND the timestamp repeat (the 2026-11-23 case), not across zones that share a baseline key.
+- Mutation check (2026-12-05): changing `age > ZONE_TTL` to `>=` in `expire_stale` makes the skew test fail on exactly 1 of 1,000 rows, the pinned boundary row (zone 101 at T: online 0, offline 238). The random sample alone would likely have missed it.
 - Request schema: zone ids 1 to 265; `vendor_id` and `ratecode_id` are `Literal` lists copied from the model's training categories (unknown values were silently treated as missing by LightGBM). Revisit them on every retrain.
 
 ## Stretch ideas (parked)
@@ -69,6 +72,32 @@
 - Mount `~/.aws` read-only with `AWS_PROFILE` in week 1's MLflow service so boto3 refreshes SSO credentials itself (skipped on 2026-11-01). Hit again on 2026-12-03: after 23 h, MLflow's artifact proxy returned 500 and the API container exited at startup (`Exited (3)`); third time this week. Decide whether to do it now.
 
 ## Sessions
+
+### 2026-12-05: Sat block (skew test, CI; archify diagram next)
+
+**Done**
+- [service/app.py](../../service/app.py): `predict()` split into `online_features(store, entity_df)` (batched `get_online_features` + `expire_stale` + `impute`) and `model_input(raw_trip_df, feast_df, feature_names)` with a row-count guard after week 1's `features.fn` (a dropped row would make the positional `concat` misalign silently). Behaviour unchanged: `parity_check.py` on the host API gives Friday's exact values (12.600736673813165, 19.044506972576002).
+- [tests/test_skew.py](../../tests/test_skew.py): synthetic and real-data cases (design and findings in "Feature design decisions"). Synthetic Parquet copies the real job's dtypes (`PULocationID` int32, `hour_of_week` int64).
+- [.github/workflows/ci.yml](../../.github/workflows/ci.yml): Redis 7 service, `uv sync --locked`, ruff check + format check, `pytest -rs`. First run green (box 3 ticked).
+
+**Who wrote what**
+- Kevin: the 5 design decisions, the helper extraction and row guard, `tiny_model`, `sample_requests`, the pinned rows and their expectations, the test body and assertions, the mutation check run.
+- Claude: test scaffold (fixtures, synthetic layout, `to_raw_trips`, real-case skips), the dtype fix in the scaffold, the CI workflow, reviews, PROGRESS edits.
+
+**Lessons**
+- A parity check is only as good as its knowledge of which code answered: the 2-day-old `api` container held port 8000 with the pre-refactor handler; the bind error stopped a check that would have passed against old code.
+- A test never seen failing is a hypothesis: one-line mutation (`>` to `>=`) proved the pinned rows bite.
+- A row guard belongs after the step that can drop rows, next to the position-sensitive operation, not on its inputs.
+- Hand-built fixtures must copy the production schema, quirks included (the scaffold's int64 zone id hid the real int32).
+
+**Open**
+- The `api` image is stale (pre-refactor): `docker compose build api` before the next `make up` / `make loadtest`.
+- `hour_of_week` int32 vs int64 merge warning still open (now reproduced in the synthetic case too).
+- NumPy "generic unit" timedelta deprecation warnings (about 100 per test run) from pandas 2.3.3 + NumPy 2.5.
+- Earlier opens from 2026-12-03 still stand (logging, Redis-loaded-to-T startup check, `~/.aws` mount).
+
+**Next step**
+- Archify diagram (`docs/architecture.html`, PNG for the README), then Sunday's README.
 
 <!-- /checkpoint adds a new entry here, newest first -->
 
