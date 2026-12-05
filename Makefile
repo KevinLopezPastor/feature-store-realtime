@@ -59,6 +59,23 @@ else
 		$(K6_IMAGE) run - < loadtest/predict.js
 endif
 
-# Not written yet: Thursday's wrapper, Sunday's demo.
-train demo:
-	@echo "make $@: not implemented yet (see docs/plan/week-02.md)"; exit 1
+# Thursday's retrain: Feast model vs control vs week 1 @champion, logged to week 1's MLflow (`make up` there).
+train:
+	uv run python -m jobs.retrain
+
+# The 1-minute demo, in three beats. Needs `make up` and `make snapshot` (Redis at T, the API on :8000),
+# and week 1's MLflow for beat 2. 1. The skew test. 2. The same 3 requests through the training path and the
+# live API. 3. A request outside the replay window is refused.
+API ?= http://localhost:8000
+demo:
+	@curl -sf -o /dev/null $(API)/docs || { echo "No API at $(API): run make up && make snapshot"; exit 1; }
+	@echo "== 1/3  Skew test: 1,000 requests, training path vs /predict path, exact equality =="
+	@uv run pytest tests/test_skew.py -q -W ignore -p no:cacheprovider 2>&1 | tail -n 1
+	@echo
+	@echo "== 2/3  Busy, expired and keyless zone: offline (training) vs the live API =="
+	@uv run python -W ignore -m scripts.parity_check 2>/dev/null
+	@echo
+	@echo "== 3/3  Pickup 1 s before T: Redis cannot answer for that time, so the API refuses =="
+	@body=$$(mktemp) && code=$$(curl -s -o $$body -w '%{http_code}' -H 'content-type: application/json' $(API)/predict \
+		-d '{"pickup_zone_id": 237, "dropoff_zone_id": 161, "pickup_datetime": "2024-03-15T13:59:59", "vendor_id": 2, "ratecode_id": 1, "passenger_count": 1}') \
+		&& echo "  HTTP $$code: $$(jq -r '.detail' $$body)"; rm -f $$body

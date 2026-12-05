@@ -5,7 +5,7 @@
 - [x] Training uses `get_historical_features` with no future leakage (test asserts timestamps). Proof: `uv run pytest tests/test_training_set.py -q -k oracle` (1 passed 2026-11-26; full suite 10 passed). The test compares Feast's output with an independent Parquet lookup (latest stamp <= request, age <= TTL), including exact-stamp, exact-TTL, expired and twin requests.
 - [x] `/predict` p95 under 50 ms locally at 50 requests per second. Proof: `make up`, then `make loadtest` (k6 2.4.0 inside the compose network, 60 s at 50 rps): p95 27.4 ms, p50 13.3 ms, 0 of 2,999 failed (2026-12-03; API container with 2 uvicorn workers, laptop plugged in, 3.8 GB available, week 1's stack stopped after the API loaded the model). Conditions and the other runs in the 2026-12-03 session.
 - [x] Skew test passes in CI. Proof: [run 47525020071](https://github.com/KevinLopezPastor/feature-store-realtime/actions/runs/47525020071) on `ae453da` (2026-12-05): `13 passed, 1 skipped`; the skip is the real-data case (`data/features not present (CI)`). `tests/test_skew.py`: 1,000 (zone, as_of) requests in [T, T+15 min), offline training path vs `/predict` path on synthetic Parquet + a Redis service container, exact equality on all 10 model columns, dtypes and tiny-LightGBM predictions, plus pinned TTL-edge expectations. Locally `make test` also runs the real-data case against the 18:00Z snapshot (14 passed).
-- [ ] README shows the archify PNG and the latency table
+- [x] README shows the archify PNG and the latency table. Proof: [README.md](../../README.md) opens with `docs/architecture.png` and has the 5-run latency table with conditions (2026-12-05). No demo GIF: a `make demo` transcript stands in for it (see the 2026-12-06 session).
 
 ## Baseline from week 1
 
@@ -72,6 +72,30 @@
 - Mount `~/.aws` read-only with `AWS_PROFILE` in week 1's MLflow service so boto3 refreshes SSO credentials itself (skipped on 2026-11-01). Hit again on 2026-12-03: after 23 h, MLflow's artifact proxy returned 500 and the API container exited at startup (`Exited (3)`); third time this week. Decide whether to do it now.
 
 ## Sessions
+
+### 2026-12-06: Sun block (README, `make demo`, `make train`), worked 2026-12-05
+
+**Done**
+- [README.md](../../README.md): archify PNG and CI badge on top, pitch, `make demo` transcript, features, training and serving paths, replay, "Proving there is no skew", results with a plain reading (no gain at 100 k rows; champion wins on about 60x the rows; full-data run not done), latency table with conditions, quick start, layout, lessons, reading. Done-when box 4 ticked: all 4 done.
+- [Makefile](../../Makefile): `make train` (`jobs.retrain`) and `make demo` (API check, then 3 beats: skew test, parity on busy/expired/keyless zones against the live API, 422 one second before T). Ran in 1 min 18 s, all beats as expected.
+- [docs/demo.tape](../demo.tape) for vhs (Framerate 10, PlaybackSpeed 2.5).
+
+**Who wrote what**
+- Kevin: the outline approval, honest results, the demo beats, option (b) speed-up, the tape settings for the retry, skipping the GIF.
+- Claude: README (all sections, at Kevin's request, including the pitch, the skew section, the results reading and the lessons), `make train`/`make demo`, the tape, PROGRESS edits.
+
+**Lessons**
+- vhs on a 7.6 GB WSL box: recording works, but ffmpeg's GIF render was OOM-killed twice (`signal: killed`, about 2 GB free with week 1's stack, Redis and the API running). Under vhs the demo also ran 2x slower (2:48 vs 1:18).
+
+**Open**
+- Demo GIF: re-record with `vhs docs/demo.tape` after stopping week 1's stack once the API has loaded the model, or capture the window with ScreenToGif; then put it under the badge with its speed-up in the caption.
+- Correction to 2026-12-05: `make up` runs `docker compose up -d --build`, so it rebuilds the stale `api` image itself; a separate `docker compose build api` is only needed with plain `docker compose up`.
+- Kevin should read the README's skew section and results reading and change anything he would not say himself (written by Claude at his request).
+- Publish: push, check the README renders on GitHub (PNG, tables, transcript), write the post.
+- Earlier opens (2026-12-03, 2026-12-05) still stand.
+
+**Next step**
+- Week 2 is done once pushed. Then the week 3 plan.
 
 ### 2026-12-05: Sat block done (skew test, CI, archify diagram)
 
