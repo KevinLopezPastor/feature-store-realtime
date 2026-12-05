@@ -113,7 +113,6 @@ def predict(body: PredictRequest, request: Request) -> PredictResponse:
     pickup_series = pd.Series([pd.Timestamp(body.pickup_datetime)])
     as_of_series, how_series = localize(pickup_series)
     as_of = as_of_series.iloc[0]
-    hour_of_week = int(how_series.iloc[0])
 
     # 2. Reject replay requests outside [T, T + ZONE_TTL)
     window_end = deps.snapshot_ts + ZONE_TTL
@@ -126,33 +125,16 @@ def predict(body: PredictRequest, request: Request) -> PredictResponse:
             ),
         )
 
-    # 3. Fetch online features for both entities in a single Redis round-trip
-    online_raw = deps.store.get_online_features(
-        features=FEATURE_REFS,
-        entity_rows=[
-            {
-                "PULocationID": body.pickup_zone_id,
-                "hour_of_week": hour_of_week,
-            }
-        ],
-    ).to_dict(include_event_timestamps=True)
-
-    # 4. Enforce TTL freshness and shared imputation contract
-    feast_df = pd.DataFrame(
+    # 3-4. Fetch online features, enforce TTL freshness, and impute
+    entity_df = pd.DataFrame(
         {
-            "trip_count": pd.Series(online_raw["trip_count"], dtype="object"),
-            "mean_duration": pd.Series(online_raw["mean_duration"], dtype="object"),
-            "baseline_mean_speed": pd.Series(
-                online_raw["baseline_mean_speed"], dtype="object"
-            ),
+            "PULocationID": [body.pickup_zone_id],
+            "hour_of_week": [int(how_series.iloc[0])],
+            "as_of": as_of_series,
         }
     )
-    feature_ts = pd.to_datetime(
-        pd.Series(online_raw["trip_count__ts"]), unit="s", utc=True
-    )
-
     try:
-        fresh_df = expire_stale(feast_df, feature_ts, as_of_series)
+        imputed_df = online_features(deps.store, entity_df)
     except FutureFeatureError as exc:
         logger.error(
             "Online store holds future features relative to %s: %s", as_of, exc
@@ -162,15 +144,11 @@ def predict(body: PredictRequest, request: Request) -> PredictResponse:
             detail="Online store state is ahead of configured SNAPSHOT_TS.",
         ) from exc
 
-    imputed_df = impute(fresh_df)
-
-    # 5. Build the 7 Week 1 inputs via taxi.features.features.fn
+    # 5-6. Build Week 1 inputs, align columns to model.feature_name_, and predict
     raw_trip = pd.DataFrame(
         {
             "tpep_pickup_datetime": pickup_series,
-            "duration_min": pd.Series(
-                [1.0], dtype="float64"
-            ),  # dummy target dropped below
+            "duration_min": pd.Series([1.0], dtype="float64"),
             "PULocationID": pd.Series([body.pickup_zone_id], dtype="int64"),
             "DOLocationID": pd.Series([body.dropoff_zone_id], dtype="int64"),
             "VendorID": pd.Series([body.vendor_id], dtype="int64"),
@@ -178,16 +156,7 @@ def predict(body: PredictRequest, request: Request) -> PredictResponse:
             "passenger_count": pd.Series([body.passenger_count], dtype="Int8"),
         }
     )
-    week1_df = week1_features.fn(raw_trip).drop(
-        columns=["tpep_pickup_datetime", "duration_min"]
-    )
-
-    # 6. Combine in model.feature_name_ order, predict, and format response
-    full_features = pd.concat(
-        [week1_df.reset_index(drop=True), imputed_df.reset_index(drop=True)],
-        axis=1,
-    )
-    X = full_features[list(deps.model.feature_name_)]
+    X = model_input(raw_trip, imputed_df, deps.model.feature_name_)
     prediction = float(deps.model.predict(X)[0])
 
     trip_count = int(imputed_df["trip_count"].iloc[0])
@@ -201,3 +170,60 @@ def predict(body: PredictRequest, request: Request) -> PredictResponse:
         mean_duration=None if pd.isna(mean_duration_val) else float(mean_duration_val),
         baseline_mean_speed=baseline_speed,
     )
+
+
+def online_features(store: FeatureStore, entity_df: pd.DataFrame) -> pd.DataFrame:
+    """Fetch online features from Redis for entity_df (PULocationID, hour_of_week, as_of),
+    then enforce TTL freshness (`expire_stale`) and shared imputation (`impute`).
+    """
+    entity_rows = [
+        {
+            "PULocationID": int(zone),
+            "hour_of_week": int(how),
+        }
+        for zone, how in zip(
+            entity_df["PULocationID"], entity_df["hour_of_week"], strict=True
+        )
+    ]
+    online_raw = store.get_online_features(
+        features=FEATURE_REFS,
+        entity_rows=entity_rows,
+    ).to_dict(include_event_timestamps=True)
+
+    feast_df = pd.DataFrame(
+        {
+            "trip_count": pd.Series(online_raw["trip_count"], dtype="object"),
+            "mean_duration": pd.Series(online_raw["mean_duration"], dtype="object"),
+            "baseline_mean_speed": pd.Series(
+                online_raw["baseline_mean_speed"], dtype="object"
+            ),
+        }
+    )
+    feature_ts = pd.to_datetime(
+        pd.Series(online_raw["trip_count__ts"]), unit="s", utc=True
+    )
+    as_of_series = pd.to_datetime(entity_df["as_of"], utc=True).reset_index(drop=True)
+
+    fresh_df = expire_stale(feast_df, feature_ts, as_of_series)
+    return impute(fresh_df)
+
+
+def model_input(
+    raw_trip_df: pd.DataFrame,
+    feast_df: pd.DataFrame,
+    feature_names: list[str] | tuple[str, ...],
+) -> pd.DataFrame:
+    """Build Week 1's 7 features via `features.fn`, combine with `feast_df`, and order columns."""
+    week1_df = week1_features.fn(raw_trip_df).drop(
+        columns=["tpep_pickup_datetime", "duration_min"]
+    )
+    if len(week1_df) != len(feast_df):
+        raise ValueError(
+            f"Row count mismatch between week1_df ({len(week1_df)}) and feast_df ({len(feast_df)})."
+        )
+
+    full_features = pd.concat(
+        [week1_df.reset_index(drop=True), feast_df.reset_index(drop=True)],
+        axis=1,
+    )
+    return full_features[list(feature_names)]
